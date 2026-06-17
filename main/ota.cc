@@ -2,7 +2,6 @@
 #include "system_info.h"
 #include "settings.h"
 #include "assets/lang_config.h"
-
 #include <cJSON.h>
 #include <esp_log.h>
 #include <esp_partition.h>
@@ -13,14 +12,11 @@
 #ifdef SOC_HMAC_SUPPORTED
 #include <esp_hmac.h>
 #endif
-
 #include <cstring>
 #include <vector>
 #include <sstream>
 #include <algorithm>
-
 #define TAG "Ota"
-
 
 Ota::Ota() {
 #ifdef ESP_EFUSE_BLOCK_USR_DATA
@@ -40,41 +36,111 @@ Ota::Ota() {
 Ota::~Ota() {
 }
 
+// --- 修改点 1: GetCheckVersionUrl ---
+// 增加了对URL结尾斜杠的处理，确保URL格式正确
 std::string Ota::GetCheckVersionUrl() {
     Settings settings("wifi", false);
     std::string url = settings.GetString("ota_url");
     if (url.empty()) {
         url = CONFIG_OTA_URL;
     }
+    // 确保URL以 '/' 结尾
+    if (!url.empty() && url.back() != '/') {
+        url += '/';
+    }
     return url;
+}
+
+// --- 新增点: BuildOtaRequestBody ---
+// 构建符合七牛云规范的请求Body
+std::string Ota::BuildOtaRequestBody() {
+    auto& board = Board::GetInstance();
+    auto app_desc = esp_app_get_description();
+    cJSON *root = cJSON_CreateObject();
+
+    // 1. application (required)
+    cJSON *application = cJSON_AddObjectToObject(root, "application");
+    cJSON_AddStringToObject(application, "version", app_desc->version);
+    cJSON_AddStringToObject(application, "elf_sha256", "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef");
+
+    // 2. board (required)
+    cJSON *board_obj = cJSON_AddObjectToObject(root, "board");
+    cJSON_AddStringToObject(board_obj, "type", BOARD_NAME);
+    cJSON_AddStringToObject(board_obj, "name", BOARD_NAME);
+
+    // 网络信息 (RSSI和SSID)
+    std::string ssid = "unknown";
+    int rssi = 0; 
+    Settings wifi_settings("wifi", false);
+    std::string stored_ssid = wifi_settings.GetString("ssid");
+    if (!stored_ssid.empty()) {
+        ssid = stored_ssid;
+    }
+    cJSON_AddStringToObject(board_obj, "ssid", ssid.c_str());
+    cJSON_AddNumberToObject(board_obj, "rssi", rssi);
+
+    // 3. Optional fields (基础信息)
+    cJSON_AddStringToObject(root, "mac_address", SystemInfo::GetMacAddress().c_str());
+    cJSON_AddStringToObject(root, "uuid", board.GetUuid().c_str());
+    cJSON_AddStringToObject(root, "chip_model_name", CONFIG_IDF_TARGET);
+    cJSON_AddNumberToObject(root, "flash_size", SystemInfo::GetFlashSize());
+    
+#ifdef CONFIG_SPIRAM_SUPPORT
+    cJSON_AddNumberToObject(root, "psram_size", esp_spiram_get_size());
+#else
+    cJSON_AddNumberToObject(root, "psram_size", 0);
+#endif
+
+    // 4. Additional optional fields (为了匹配协议规范，保留原样)
+    cJSON_AddNumberToObject(root, "version", 0);
+    
+    cJSON *chip_info = cJSON_AddObjectToObject(root, "chip_info");
+    cJSON_AddNumberToObject(chip_info, "model", 0);
+    cJSON_AddNumberToObject(chip_info, "cores", 0);
+    cJSON_AddNumberToObject(chip_info, "revision", 0);
+    cJSON_AddNumberToObject(chip_info, "features", 0);
+
+    cJSON *partition_table = cJSON_AddArrayToObject(root, "partition_table");
+    cJSON *partition = cJSON_CreateObject();
+    cJSON_AddStringToObject(partition, "label", "");
+    cJSON_AddNumberToObject(partition, "type", 0);
+    cJSON_AddNumberToObject(partition, "subtype", 0);
+    cJSON_AddNumberToObject(partition, "address", 0);
+    cJSON_AddNumberToObject(partition, "size", 0);
+    cJSON_AddItemToArray(partition_table, partition);
+
+    // 打印并返回JSON字符串
+    char *json_str = cJSON_PrintUnformatted(root);
+    std::string result(json_str);
+    cJSON_free(json_str);
+    cJSON_Delete(root);
+    
+    ESP_LOGI(TAG, "OTA Request Body: %s", result.c_str());
+    return result;
 }
 
 std::unique_ptr<Http> Ota::SetupHttp() {
     auto& board = Board::GetInstance();
     auto app_desc = esp_app_get_description();
-
     auto network = board.GetNetwork();
     auto http = network->CreateHttp(0);
     http->SetHeader("Activation-Version", has_serial_number_ ? "2" : "1");
     http->SetHeader("Device-Id", SystemInfo::GetMacAddress().c_str());
-    http->SetHeader("Client-Id", board.GetUuid());
+    http->SetHeader("Client-Id", board.GetUuid().c_str());
     if (has_serial_number_) {
         http->SetHeader("Serial-Number", serial_number_.c_str());
     }
     http->SetHeader("User-Agent", std::string(BOARD_NAME "/") + app_desc->version);
     http->SetHeader("Accept-Language", Lang::CODE);
     http->SetHeader("Content-Type", "application/json");
-
     return http;
 }
 
-/* 
- * Specification: https://ccnphfhqs21z.feishu.cn/wiki/FjW6wZmisimNBBkov6OcmfvknVd
- */
+// --- 修改点 2: CheckVersion ---
+// 修改了请求逻辑，强制使用 POST，并使用新的 BuildOtaRequestBody 构建数据
 bool Ota::CheckVersion() {
     auto& board = Board::GetInstance();
     auto app_desc = esp_app_get_description();
-
     // Check if there is a new firmware version available
     current_version_ = app_desc->version;
     ESP_LOGI(TAG, "Current version: %s", current_version_.c_str());
@@ -86,12 +152,14 @@ bool Ota::CheckVersion() {
     }
 
     auto http = SetupHttp();
-
-    std::string data = board.GetJson();
-    std::string method = data.length() > 0 ? "POST" : "GET";
+    
+    // 使用新的函数构建请求体
+    std::string data = BuildOtaRequestBody(); 
+    
     http->SetContent(std::move(data));
-
-    if (!http->Open(method, url)) {
+    
+    // 强制使用 POST 方法 (七牛云协议要求)
+    if (!http->Open("POST", url)) { 
         ESP_LOGE(TAG, "Failed to open HTTP connection");
         return false;
     }
@@ -99,16 +167,20 @@ bool Ota::CheckVersion() {
     auto status_code = http->GetStatusCode();
     if (status_code != 200) {
         ESP_LOGE(TAG, "Failed to check version, status code: %d", status_code);
+        // 增加错误响应体的打印，方便调试
+        std::string response = http->ReadAll();
+        ESP_LOGE(TAG, "Response: %s", response.c_str());
         return false;
     }
 
     data = http->ReadAll();
     http->Close();
+    
+    // 打印原始响应，方便调试
+    ESP_LOGI(TAG, "OTA Response: %s", data.c_str());
 
-    // Response: { "firmware": { "version": "1.0.0", "url": "http://" } }
     // Parse the JSON response and check if the version is newer
     // If it is, set has_new_version_ to true and store the new version and URL
-    
     cJSON *root = cJSON_Parse(data.c_str());
     if (root == NULL) {
         ESP_LOGE(TAG, "Failed to parse JSON response");
@@ -186,19 +258,16 @@ bool Ota::CheckVersion() {
     if (cJSON_IsObject(server_time)) {
         cJSON *timestamp = cJSON_GetObjectItem(server_time, "timestamp");
         cJSON *timezone_offset = cJSON_GetObjectItem(server_time, "timezone_offset");
-        
         if (cJSON_IsNumber(timestamp)) {
             // 设置系统时间
             struct timeval tv;
             double ts = timestamp->valuedouble;
-            
             // 如果有时区偏移，计算本地时间
             if (cJSON_IsNumber(timezone_offset)) {
                 ts += (timezone_offset->valueint * 60 * 1000); // 转换分钟为毫秒
             }
-            
-            tv.tv_sec = (time_t)(ts / 1000);  // 转换毫秒为秒
-            tv.tv_usec = (suseconds_t)((long long)ts % 1000) * 1000;  // 剩余的毫秒转换为微秒
+            tv.tv_sec = (time_t)(ts / 1000); // 转换毫秒为秒
+            tv.tv_usec = (suseconds_t)((long long)ts % 1000) * 1000; // 剩余的毫秒转换为微秒
             settimeofday(&tv, NULL);
             has_server_time_ = true;
         }
@@ -213,20 +282,19 @@ bool Ota::CheckVersion() {
         if (cJSON_IsString(version)) {
             firmware_version_ = version->valuestring;
         }
-        cJSON *url = cJSON_GetObjectItem(firmware, "url");
-        if (cJSON_IsString(url)) {
-            firmware_url_ = url->valuestring;
+        cJSON *url_item = cJSON_GetObjectItem(firmware, "url");
+        if (cJSON_IsString(url_item)) {
+            firmware_url_ = url_item->valuestring;
         }
-
-        if (cJSON_IsString(version) && cJSON_IsString(url)) {
-            // Check if the version is newer, for example, 0.1.0 is newer than 0.0.1
+        if (cJSON_IsString(version) && cJSON_IsString(url_item)) {
+            // Check if the version is newer
             has_new_version_ = IsNewVersionAvailable(current_version_, firmware_version_);
             if (has_new_version_) {
                 ESP_LOGI(TAG, "New version available: %s", firmware_version_.c_str());
             } else {
                 ESP_LOGI(TAG, "Current is the latest version");
             }
-            // If the force flag is set to 1, the given version is forced to be installed
+            // Force logic
             cJSON *force = cJSON_GetObjectItem(firmware, "force");
             if (cJSON_IsNumber(force) && force->valueint == 1) {
                 has_new_version_ = true;
@@ -246,14 +314,12 @@ void Ota::MarkCurrentVersionValid() {
         ESP_LOGI(TAG, "Running from factory partition, skipping");
         return;
     }
-
     ESP_LOGI(TAG, "Running partition: %s", partition->label);
     esp_ota_img_states_t state;
     if (esp_ota_get_state_partition(partition, &state) != ESP_OK) {
         ESP_LOGE(TAG, "Failed to get state of partition");
         return;
     }
-
     if (state == ESP_OTA_IMG_PENDING_VERIFY) {
         ESP_LOGI(TAG, "Marking firmware as valid");
         esp_ota_mark_app_valid_cancel_rollback();
@@ -268,29 +334,24 @@ bool Ota::Upgrade(const std::string& firmware_url) {
         ESP_LOGE(TAG, "Failed to get update partition");
         return false;
     }
-
     ESP_LOGI(TAG, "Writing to partition %s at offset 0x%lx", update_partition->label, update_partition->address);
     bool image_header_checked = false;
     std::string image_header;
-
     auto network = Board::GetInstance().GetNetwork();
     auto http = network->CreateHttp(0);
     if (!http->Open("GET", firmware_url)) {
         ESP_LOGE(TAG, "Failed to open HTTP connection");
         return false;
     }
-
     if (http->GetStatusCode() != 200) {
         ESP_LOGE(TAG, "Failed to get firmware, status code: %d", http->GetStatusCode());
         return false;
     }
-
     size_t content_length = http->GetBodyLength();
     if (content_length == 0) {
         ESP_LOGE(TAG, "Failed to get content length");
         return false;
     }
-
     char buffer[512];
     size_t total_read = 0, recent_read = 0;
     auto last_calc_time = esp_timer_get_time();
@@ -300,7 +361,6 @@ bool Ota::Upgrade(const std::string& firmware_url) {
             ESP_LOGE(TAG, "Failed to read HTTP data: %s", esp_err_to_name(ret));
             return false;
         }
-
         // Calculate speed and progress every second
         recent_read += ret;
         total_read += ret;
@@ -313,30 +373,25 @@ bool Ota::Upgrade(const std::string& firmware_url) {
             last_calc_time = esp_timer_get_time();
             recent_read = 0;
         }
-
         if (ret == 0) {
             break;
         }
-
         if (!image_header_checked) {
             image_header.append(buffer, ret);
             if (image_header.size() >= sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t)) {
                 esp_app_desc_t new_app_info;
                 memcpy(&new_app_info, image_header.data() + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t), sizeof(esp_app_desc_t));
                 ESP_LOGI(TAG, "New firmware version: %s", new_app_info.version);
-
                 auto current_version = esp_app_get_description()->version;
                 if (memcmp(new_app_info.version, current_version, sizeof(new_app_info.version)) == 0) {
                     ESP_LOGE(TAG, "Firmware version is the same, skipping upgrade");
                     return false;
                 }
-
                 if (esp_ota_begin(update_partition, OTA_WITH_SEQUENTIAL_WRITES, &update_handle)) {
                     esp_ota_abort(update_handle);
                     ESP_LOGE(TAG, "Failed to begin OTA");
                     return false;
                 }
-
                 image_header_checked = true;
                 std::string().swap(image_header);
             }
@@ -349,7 +404,6 @@ bool Ota::Upgrade(const std::string& firmware_url) {
         }
     }
     http->Close();
-
     esp_err_t err = esp_ota_end(update_handle);
     if (err != ESP_OK) {
         if (err == ESP_ERR_OTA_VALIDATE_FAILED) {
@@ -359,13 +413,11 @@ bool Ota::Upgrade(const std::string& firmware_url) {
         }
         return false;
     }
-
     err = esp_ota_set_boot_partition(update_partition);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to set boot partition: %s", esp_err_to_name(err));
         return false;
     }
-
     ESP_LOGI(TAG, "Firmware upgrade successful");
     return true;
 }
@@ -379,18 +431,15 @@ std::vector<int> Ota::ParseVersion(const std::string& version) {
     std::vector<int> versionNumbers;
     std::stringstream ss(version);
     std::string segment;
-    
     while (std::getline(ss, segment, '.')) {
         versionNumbers.push_back(std::stoi(segment));
     }
-    
     return versionNumbers;
 }
 
 bool Ota::IsNewVersionAvailable(const std::string& currentVersion, const std::string& newVersion) {
     std::vector<int> current = ParseVersion(currentVersion);
     std::vector<int> newer = ParseVersion(newVersion);
-    
     for (size_t i = 0; i < std::min(current.size(), newer.size()); ++i) {
         if (newer[i] > current[i]) {
             return true;
@@ -398,7 +447,6 @@ bool Ota::IsNewVersionAvailable(const std::string& currentVersion, const std::st
             return false;
         }
     }
-    
     return newer.size() > current.size();
 }
 
@@ -406,25 +454,21 @@ std::string Ota::GetActivationPayload() {
     if (!has_serial_number_) {
         return "{}";
     }
-
     std::string hmac_hex;
 #ifdef SOC_HMAC_SUPPORTED
     uint8_t hmac_result[32]; // SHA-256 输出为32字节
-    
     // 使用Key0计算HMAC
     esp_err_t ret = esp_hmac_calculate(HMAC_KEY0, (uint8_t*)activation_challenge_.data(), activation_challenge_.size(), hmac_result);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "HMAC calculation failed: %s", esp_err_to_name(ret));
         return "{}";
     }
-
     for (size_t i = 0; i < sizeof(hmac_result); i++) {
         char buffer[3];
         sprintf(buffer, "%02x", hmac_result[i]);
         hmac_hex += buffer;
     }
 #endif
-
     cJSON *payload = cJSON_CreateObject();
     cJSON_AddStringToObject(payload, "algorithm", "hmac-sha256");
     cJSON_AddStringToObject(payload, "serial_number", serial_number_.c_str());
@@ -434,7 +478,6 @@ std::string Ota::GetActivationPayload() {
     std::string json(json_str);
     cJSON_free(json_str);
     cJSON_Delete(payload);
-
     ESP_LOGI(TAG, "Activation payload: %s", json.c_str());
     return json;
 }
@@ -444,24 +487,19 @@ esp_err_t Ota::Activate() {
         ESP_LOGW(TAG, "No activation challenge found");
         return ESP_FAIL;
     }
-
     std::string url = GetCheckVersionUrl();
     if (url.back() != '/') {
-        url += "/activate";
+        url += "activate";
     } else {
         url += "activate";
     }
-
     auto http = SetupHttp();
-
     std::string data = GetActivationPayload();
     http->SetContent(std::move(data));
-
     if (!http->Open("POST", url)) {
         ESP_LOGE(TAG, "Failed to open HTTP connection");
         return ESP_FAIL;
     }
-    
     auto status_code = http->GetStatusCode();
     if (status_code == 202) {
         return ESP_ERR_TIMEOUT;
@@ -470,7 +508,6 @@ esp_err_t Ota::Activate() {
         ESP_LOGE(TAG, "Failed to activate, code: %d, body: %s", status_code, http->ReadAll().c_str());
         return ESP_FAIL;
     }
-
     ESP_LOGI(TAG, "Activation successful");
     return ESP_OK;
 }

@@ -255,6 +255,14 @@ void Display::SetPreviewImage(const lv_img_dsc_t* image) {
     // Do nothing
 }
 
+void Display::ShowSdCardImage(const char* folder, const char* filename) {
+    // Do nothing - implemented in LcdDisplay
+}
+
+void Display::ClearSdCardImage() {
+    // Do nothing - implemented in LcdDisplay
+}
+
 void Display::SetChatMessage(const char* role, const char* content) {
     DisplayLockGuard lock(this);
     if (chat_message_label_ == nullptr) {
@@ -277,4 +285,16 @@ void Display::ShowStandbyScreen(bool show) {
         SetChatMessage("system", "");
         SetEmotion("neutral");
     }
+}
+
+void Display::ShowVideo(const char* filename) {
+    // Default implementation - do nothing
+}
+
+void Display::StopVideo() {
+    // Default implementation - do nothing
+}
+
+bool Display::IsVideoPlaying() {
+    return false;
 }

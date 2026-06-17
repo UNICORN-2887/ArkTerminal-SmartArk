@@ -300,10 +300,19 @@ choice BOARD_TYPE
     config BOARD_TYPE_LABPLUS_LEDONG_V2
         bool "labplus ledong_v2 board"
         depends on IDF_TARGET_ESP32S3
-    depends on IDF_TARGET_ESP32S3
+
     config BOARD_TYPE_SURFER_C3_1_14TFT
         bool "Surfer-C3-1-14TFT"
         depends on IDF_TARGET_ESP32C3
+    config BOARD_TYPE_GUITION_JC1060P470
+        bool "Guition JC1060P470"
+        depends on IDF_TARGET_ESP32P4
+    config BOARD_TYPE_GUITION_JC8012P4A1
+        bool "Guition JC8012P4A1"
+        depends on IDF_TARGET_ESP32P4
+    config BOARD_TYPE_GUITION_JC4880P443
+        bool "Guition JC4880P443"
+        depends on IDF_TARGET_ESP32P4
 endchoice
 
 choice ESP_S3_LCD_EV_Board_Version_TYPE
@@ -479,18 +488,6 @@ config RECEIVE_CUSTOM_MESSAGE
     default n
     help
         启用接收自定义消息功能，允许设备接收来自服务器的自定义消息（最好通过 MQTT 协议）
-
-choice I2S_TYPE_TAIJIPI_S3
-    depends on BOARD_TYPE_ESP32S3_Taiji_Pi
-    prompt "taiji-pi-S3 I2S Type"
-    default TAIJIPAI_I2S_TYPE_STD
-    help
-        I2S 类型选择
-    config TAIJIPAI_I2S_TYPE_STD
-        bool "I2S Type STD"
-    config TAIJIPAI_I2S_TYPE_PDM
-        bool "I2S Type PDM"
-endchoice
 
 choice I2S_TYPE_TAIJIPI_S3
     depends on BOARD_TYPE_ESP32S3_Taiji_Pi

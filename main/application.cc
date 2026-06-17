@@ -15,6 +15,9 @@
 #include <driver/gpio.h>
 #include <arpa/inet.h>
 
+// SD card test
+extern void sdcard_init(void);
+
 #define TAG "Application"
 
 
@@ -330,6 +333,9 @@ void Application::Start() {
 
     /* Setup the display */
     auto display = board.GetDisplay();
+
+    /* Initialize SD card (test) */
+    sdcard_init();
 
     /* Setup the audio service */
     auto codec = board.GetAudioCodec();
@@ -651,6 +657,8 @@ void Application::SetDeviceState(DeviceState state) {
         case kDeviceStateIdle:
             display->SetStatus(Lang::Strings::STANDBY);
             display->SetEmotion("neutral");
+            ESP_LOGI(TAG, "ShowSDCardImage: /sdcard/a.bmp");
+            display->ShowSdCardImage(nullptr, "a.bmp");
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(true);
             break;
@@ -661,7 +669,7 @@ void Application::SetDeviceState(DeviceState state) {
             break;
         case kDeviceStateListening:
             display->SetStatus(Lang::Strings::LISTENING);
-            display->SetEmotion("neutral");
+            display->ClearSdCardImage();
 
             // Make sure the audio processor is running
             if (!audio_service_.IsAudioProcessorRunning()) {

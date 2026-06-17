@@ -27,7 +27,14 @@ public:
     virtual void SetChatMessage(const char* role, const char* content);
     virtual void SetIcon(const char* icon);
     virtual void SetPreviewImage(const lv_img_dsc_t* image);
+    virtual void ShowSdCardImage(const char* folder, const char* filename);
+    virtual void ClearSdCardImage();
     virtual void SetTheme(const std::string& theme_name);
+
+    // Video playback methods
+    virtual void ShowVideo(const char* filename);
+    virtual void StopVideo();
+    virtual bool IsVideoPlaying();
     virtual std::string GetTheme() { return current_theme_name_; }
     virtual void UpdateStatusBar(bool update_all = false);
     virtual void ShowStandbyScreen(bool show);

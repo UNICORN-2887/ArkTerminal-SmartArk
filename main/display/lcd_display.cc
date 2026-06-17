@@ -13,6 +13,9 @@
 
 #include "board.h"
 
+// Video player
+#include "apps/video_player/VideoPlayer.hpp"
+
 #define TAG "LcdDisplay"
 
 // Color definitions for dark theme
@@ -831,6 +834,223 @@ void LcdDisplay::SetPreviewImage(const lv_img_dsc_t* img_dsc) {
         }
     }
 }
+
+// BMP文件头结构
+typedef struct {
+    uint16_t bfType;      // 'BM'
+    uint32_t bfSize;       // 文件大小
+    uint16_t bfReserved1;
+    uint16_t bfReserved2;
+    uint32_t bfOffBits;    // 像素数据偏移
+} __attribute__((packed)) BMPFileHeader;
+
+// BMP信息头结构
+typedef struct {
+    uint32_t biSize;          // 信息头大小
+    int32_t  biWidth;          // 宽度
+    int32_t  biHeight;         // 高度(正数=倒置,负数=正常)
+    uint16_t biPlanes;         // 颜色平面数
+    uint16_t biBitCount;       // 每像素位数
+    uint32_t biCompression;    // 压缩类型
+    uint32_t biSizeImage;      // 像素数据大小
+    int32_t  biXPelsPerMeter;
+    int32_t  biYPelsPerMeter;
+    uint32_t biClrUsed;
+    uint32_t biClrImportant;
+} __attribute__((packed)) BMPInfoHeader;
+
+// 手动解码24/32位BMP到RGB565像素数据
+static bool decode_bmp_to_rgb565(const uint8_t* bmp_data, size_t bmp_size,
+                                  uint16_t** out_pixels, int32_t* out_width, int32_t* out_height) {
+    if (bmp_size < sizeof(BMPFileHeader) + sizeof(BMPInfoHeader)) {
+        ESP_LOGE(TAG, "BMP data too small");
+        return false;
+    }
+    
+    const BMPFileHeader* file_header = (const BMPFileHeader*)bmp_data;
+    const BMPInfoHeader* info_header = (const BMPInfoHeader*)(bmp_data + sizeof(BMPFileHeader));
+    
+    // 验证BMP标识
+    if (file_header->bfType != 0x4D42) {  // 'BM'
+        ESP_LOGE(TAG, "Not a BMP file, magic: 0x%04X", file_header->bfType);
+        return false;
+    }
+    
+    int32_t width = info_header->biWidth;
+    int32_t height = info_header->biHeight;
+    uint16_t bit_count = info_header->biBitCount;
+    
+    // 高度可能为负(自上而下)
+    bool bottom_up = (height > 0);
+    height = abs(height);
+    
+    ESP_LOGI(TAG, "BMP: %dx%d, %d-bit", width, height, bit_count);
+    
+    // 支持24位和32位BMP
+    if (bit_count != 24 && bit_count != 32) {
+        ESP_LOGE(TAG, "Only 24/32-bit BMP supported, got %d-bit", bit_count);
+        return false;
+    }
+    
+    // 计算每行字节数(必须是4的倍数)
+    uint32_t bytes_per_pixel = bit_count / 8;
+    uint32_t row_size = ((width * bytes_per_pixel + 3) / 4) * 4;
+    uint32_t pixel_data_size = row_size * height;
+    
+    if (bmp_size < file_header->bfOffBits + pixel_data_size) {
+        ESP_LOGE(TAG, "BMP data incomplete");
+        return false;
+    }
+    
+    // 分配RGB565像素缓冲区
+    uint32_t rgb565_size = width * height * 2;
+    uint16_t* pixels = (uint16_t*)heap_caps_malloc(rgb565_size, MALLOC_CAP_DMA);
+    if (pixels == nullptr) {
+        pixels = (uint16_t*)malloc(rgb565_size);
+        if (pixels == nullptr) {
+            ESP_LOGE(TAG, "Failed to allocate RGB565 buffer");
+            return false;
+        }
+    }
+    
+    // 解码每个像素
+    const uint8_t* row_data = bmp_data + file_header->bfOffBits;
+    uint16_t* out_ptr = pixels;
+    
+    if (bottom_up) {
+        // 倒置BMP: 从最后一行开始
+        row_data += row_size * (height - 1);
+        for (int32_t y = 0; y < height; y++) {
+            const uint8_t* pixel = row_data - y * row_size;
+            for (int32_t x = 0; x < width; x++) {
+                uint8_t b = pixel[0];
+                uint8_t g = pixel[1];
+                uint8_t r = pixel[2];
+                // 32位BMP第4个字节是Alpha，忽略
+                *out_ptr++ = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+                pixel += bytes_per_pixel;
+            }
+        }
+    } else {
+        // 正常BMP: 从第一行开始
+        for (int32_t y = 0; y < height; y++) {
+            const uint8_t* pixel = row_data;
+            for (int32_t x = 0; x < width; x++) {
+                uint8_t b = pixel[0];
+                uint8_t g = pixel[1];
+                uint8_t r = pixel[2];
+                // 32位BMP第4个字节是Alpha，忽略
+                *out_ptr++ = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+                pixel += bytes_per_pixel;
+            }
+            row_data += row_size;
+        }
+    }
+    
+    *out_pixels = pixels;
+    *out_width = width;
+    *out_height = height;
+    
+    ESP_LOGI(TAG, "BMP decoded to RGB565: %dx%d", width, height);
+    return true;
+}
+
+void LcdDisplay::ShowSdCardImage(const char* folder, const char* filename) {
+    DisplayLockGuard lock(this);
+    if (preview_image_ == nullptr) {
+        ESP_LOGE(TAG, "preview_image_ is null!");
+        return;
+    }
+    
+    // 构建文件路径
+    char file_path[256];
+    if (folder != nullptr && filename != nullptr) {
+        snprintf(file_path, sizeof(file_path), "/sdcard/%s/%s", folder, filename);
+    } else if (filename != nullptr) {
+        snprintf(file_path, sizeof(file_path), "/sdcard/%s", filename);
+    } else {
+        ESP_LOGE(TAG, "Invalid filename!");
+        return;
+    }
+    
+    ESP_LOGI(TAG, "Loading BMP from: %s", file_path);
+    
+    // 打开文件
+    FILE* f = fopen(file_path, "rb");
+    if (f == nullptr) {
+        ESP_LOGE(TAG, "File not found: %s", file_path);
+        return;
+    }
+    
+    // 获取文件大小
+    fseek(f, 0, SEEK_END);
+    long file_size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    
+    ESP_LOGI(TAG, "File size: %d bytes", file_size);
+    
+    // 读取BMP文件到内存
+    uint8_t* bmp_data = (uint8_t*)malloc(file_size);
+    if (bmp_data == nullptr) {
+        ESP_LOGE(TAG, "Failed to allocate buffer");
+        fclose(f);
+        return;
+    }
+    
+    size_t bytes_read = fread(bmp_data, 1, file_size, f);
+    fclose(f);
+    
+    if (bytes_read != (size_t)file_size) {
+        ESP_LOGE(TAG, "Failed to read file");
+        free(bmp_data);
+        return;
+    }
+    
+    // 解码BMP到RGB565
+    uint16_t* rgb565_pixels = nullptr;
+    int32_t img_width, img_height;
+    
+    if (!decode_bmp_to_rgb565(bmp_data, file_size, &rgb565_pixels, &img_width, &img_height)) {
+        ESP_LOGE(TAG, "BMP decode failed");
+        free(bmp_data);
+        return;
+    }
+    
+    free(bmp_data);  // 释放原始BMP数据
+    
+    // 创建LVGL图片描述符
+    static lv_img_dsc_t img_dsc;
+    img_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+    img_dsc.header.w = img_width;
+    img_dsc.header.h = img_height;
+    img_dsc.data_size = img_width * img_height * 2;
+    img_dsc.data = (const uint8_t*)rgb565_pixels;
+    
+    // 设置图片源
+    ESP_LOGI(TAG, "Setting image source: %dx%d", img_width, img_height);
+    lv_image_set_src(preview_image_, &img_dsc);
+    lv_obj_clear_flag(preview_image_, LV_OBJ_FLAG_HIDDEN);
+    
+    // 隐藏emotion_label_
+    if (emotion_label_ != nullptr) {
+        lv_obj_add_flag(emotion_label_, LV_OBJ_FLAG_HIDDEN);
+    }
+    
+    ESP_LOGI(TAG, "Image display complete");
+}
+
+void LcdDisplay::ClearSdCardImage() {
+    DisplayLockGuard lock(this);
+    if (preview_image_ == nullptr) {
+        return;
+    }
+    
+    // 隐藏预览图片并显示emotion_label_
+    lv_obj_add_flag(preview_image_, LV_OBJ_FLAG_HIDDEN);
+    if (emotion_label_ != nullptr) {
+        lv_obj_clear_flag(emotion_label_, LV_OBJ_FLAG_HIDDEN);
+    }
+}
 #endif
 
 void LcdDisplay::SetEmotion(const char* emotion) {
@@ -1100,4 +1320,34 @@ void LcdDisplay::SetTheme(const std::string& theme_name) {
 
     // No errors occurred. Save theme to settings
     Display::SetTheme(theme_name);
+}
+
+// 视频播放相关实现
+void LcdDisplay::ShowVideo(const char* filename) {
+    if (filename == nullptr) {
+        ESP_LOGW(TAG, "ShowVideo: filename is NULL");
+        return;
+    }
+
+    DisplayLockGuard lock(this);
+    ESP_LOGI(TAG, "Starting video playback: %s", filename);
+
+    is_video_playing_ = true;
+
+    // 使用 apps 组件中的视频播放器
+    play_video_by_name(filename);
+}
+
+void LcdDisplay::StopVideo() {
+    DisplayLockGuard lock(this);
+    ESP_LOGI(TAG, "Stopping video playback");
+
+    is_video_playing_ = false;
+
+    // 停止视频播放器
+    stop_video_playback();
+}
+
+bool LcdDisplay::IsVideoPlaying() {
+    return is_video_playing_;
 }

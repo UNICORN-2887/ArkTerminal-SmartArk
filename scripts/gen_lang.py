@@ -77,8 +77,13 @@ def generate_header(input_path, output_path):
         sounds="\n".join(sorted(sounds))
     )
 
-    # 写入文件
+    # 写入文件（仅在内容变化时写入，避免触发CMake无限重跑）
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    if os.path.exists(output_path):
+        with open(output_path, 'r', encoding='utf-8') as f:
+            old_content = f.read()
+        if old_content == content:
+            return  # 内容未变化，不更新文件时间戳
     with open(output_path, 'w', encoding='utf-8') as f:
         f.write(content)
 

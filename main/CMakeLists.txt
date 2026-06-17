@@ -24,9 +24,15 @@ set(SOURCES "audio/audio_codec.cc"
             "settings.cc"
             "device_state_event.cc"
             "main.cc"
+            "sd_test.cc"
+            # apps 子模块源文件
+            "apps/video_player/VideoPlayer.cpp"
+            "apps/video_player/esp_lvgl_simple_player/esp_lvgl_simple_player.c"
+            "apps/video_player/esp_lvgl_simple_player/media_src_storage.c"
+            "apps/image_display/ImageDisplay.cpp"
             )
 
-set(INCLUDE_DIRS "." "display" "audio" "protocols")
+set(INCLUDE_DIRS "." "display" "audio" "protocols" "apps" "apps/video_player" "apps/video_player/esp_lvgl_simple_player" "apps/image_display")
 
 # 添加板级公共文件
 file(GLOB BOARD_COMMON_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/boards/common/*.cc)
@@ -216,6 +222,12 @@ elseif(CONFIG_BOARD_TYPE_LABPLUS_LEDONG_V2)
     set(BOARD_TYPE "labplus-ledong-v2") 
 elseif(CONFIG_BOARD_TYPE_SURFER_C3_1_14TFT)
     set(BOARD_TYPE "surfer-c3-1.14tft")
+elseif(CONFIG_BOARD_TYPE_GUITION_JC1060P470)
+    set(BOARD_TYPE "guition-jc1060p470")
+elseif(CONFIG_BOARD_TYPE_GUITION_JC8012P4A1)
+    set(BOARD_TYPE "guition-jc8012p4a1")
+elseif(CONFIG_BOARD_TYPE_GUITION_JC4880P443)
+    set(BOARD_TYPE "guition-jc4880p443")
 endif()
 file(GLOB BOARD_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/boards/${BOARD_TYPE}/*.cc
@@ -265,6 +277,7 @@ idf_component_register(SRCS ${SOURCES}
                     EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS}
                     INCLUDE_DIRS ${INCLUDE_DIRS}
                     WHOLE_ARCHIVE
+                    CFLAGS "-Wno-missing-field-initializers"
                     )
 
 # 使用 target_compile_definitions 来定义 BOARD_TYPE, BOARD_NAME

@@ -81,6 +81,30 @@ void McpServer::AddCommonTools() {
                 display->SetTheme(properties["theme"].value<std::string>().c_str());
                 return true;
             });
+
+        // Video playback tools
+        AddTool("self.screen.play_video",
+            "Play a video file from SD card. The video file should be in .mjpeg format and stored in /sdcard directory.\n"
+            "Args:\n"
+            "  `filename`: The name of the video file to play (e.g., \"test.mjpeg\")",
+            PropertyList({
+                Property("filename", kPropertyTypeString)
+            }),
+            [display](const PropertyList& properties) -> ReturnValue {
+                auto filename = properties["filename"].value<std::string>();
+                ESP_LOGI(TAG, "Playing video: %s", filename.c_str());
+                display->ShowVideo(filename.c_str());
+                return true;
+            });
+
+        AddTool("self.screen.stop_video",
+            "Stop the currently playing video.",
+            PropertyList(),
+            [display](const PropertyList& properties) -> ReturnValue {
+                ESP_LOGI(TAG, "Stopping video");
+                display->StopVideo();
+                return true;
+            });
     }
 
     auto camera = board.GetCamera();
